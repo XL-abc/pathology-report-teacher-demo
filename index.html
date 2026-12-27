@@ -431,7 +431,7 @@ function switchTemplate(){
   allowed=demo ? {} : prostateAllowed;
   document.getElementById('caseLabel').textContent=(demo||browserQwen)?'模拟病例':'开发集病例';
   document.getElementById('extract').hidden=Boolean(demo);
-  document.getElementById('qaPanel').hidden=Boolean(demo);
+  updateTemplateQa();
   document.getElementById('modeHint').textContent=demo
     ? `${demo.label}模拟手术切除报告 · 浏览器内按明确字段标签提取。`
     : browserQwen ? '首次提取或提问时下载轻量模型。报告在浏览器内处理。'
@@ -612,9 +612,67 @@ extractButton.onclick=async()=>{
 };
 const qaInput=document.getElementById('qaQuestion'),qaAsk=document.getElementById('qaAsk'),qaStatus=document.getElementById('qaStatus'),qaAnswer=document.getElementById('qaAnswer'),qaSources=document.getElementById('qaSources');
 
+const templateLibraries={breast:{name:'乳腺浸润癌',title:'ICCR：乳腺浸润癌病理报告规范',url:'https://doi.org/10.1111/his.15191',examples:['这份报告的浸润灶多大？','Nottingham 分级看什么？','双侧病灶怎么核对？'],cards:[['侧别与病灶',/侧别|左右|双侧|多病灶|病灶编号|laterality|lesion/i,/^(?:Laterality:|Lesion +[0-9]+)/i,'先确认左乳或右乳，再按报告里的病灶编号读取组织学类型、分级和大小。比较双侧报告时，保留每一侧及其标本的归属。'],['组织学类型',/类型|亚型|小叶|非特殊型|nst|histologic/i,/^Histologic(?:al)? type:/i,'组织学类型描述浸润癌的形态类别，例如非特殊型（NST）或浸润性小叶癌。多病灶报告应逐个核对类型。'],['Nottingham 组织学分级',/nottingham|分级|grade/i,/^(?:Histologic(?:al)? grade|Nottingham grade):/i,'Nottingham 分级综合腺管形成、细胞核异型和核分裂三项。报告若只写 Grade 2，可定位到分级结论，三项评分仍需查看原文是否列出。'],['浸润灶大小',/大小|直径|尺寸|多大|size|mm/i,/^Invasive tumou?r size:/i,'优先查看明确标注的浸润灶大小及单位。多个浸润灶时核对每个病灶的大小，病理 T 分类通常参考最大浸润灶，并结合报告记录的扩展范围。'],['切缘状态',/切缘|margin/i,/^Margin status:/i,'先看报告描述的是浸润癌还是原位癌的切缘，再核对受累部位或到最近切缘的距离。按报告原文保留不同成分的切缘记录。'],['病理 T 与 N 分类',/\bp[tn][0-9a-z]*\b|分期|淋巴结|病理 [tn]/i,/^Pathologic(?:al)? [TN]:/i,'pT 关注原发浸润癌的大小及局部扩展，pN 关注区域淋巴结。分别查看报告明确给出的分类和对应证据。']]},colorectal:{name:'结直肠癌',title:'ICCR：结直肠癌手术切除标本病理报告规范',url:'https://www.iccr-cancer.org/datasets/published-datasets/digestive-tract/colorectal/',examples:['这份报告的肿瘤部位在哪里？','中分化是什么意思？','这份报告的 pT 和 pN 写了什么？'],cards:[['肿瘤部位',/部位|位置|哪里|乙状|直肠|升结肠|tumou?r site|sigmoid/i,/^(?:Tumou?r site|Site):/i,'肿瘤部位记录病灶所在的肠段，例如乙状结肠、升结肠或直肠。核对最终诊断中的具体部位和标本名称。'],['组织学类型',/类型|亚型|腺癌|黏液|histologic(?:al)? type|adenocarcinoma/i,/^Histologic(?:al)? type:/i,'组织学类型描述肿瘤的形态类别，例如腺癌或黏液腺癌。报告里的类型字段应结合最后诊断逐字核对。'],['组织学分级',/分级|分化|grade|differentiat/i,/^(?:Histologic(?:al)? grade|Tumou?r grade):/i,'组织学分级描述肿瘤的分化程度。常规结直肠腺癌的分级会考虑腺体形成程度。中分化是组织学描述，病理分期应另查 pT、pN 栏。'],['切缘状态',/切缘|环周|\bcrm\b|margin/i,/^(?:Margin status|Surgical margins?):/i,'注意报告具体评估了哪些切缘，例如近端、远端及适用的环周切缘。仅写切缘已取材时，应继续查找有无明确的切缘评价。'],['病理 T 分类',/\bpt[0-9a-z]*\b|侵犯|浸润|t分期|分期/i,/^(?:Pathologic(?:al)? T|pT|Pathologic stage|TNM classification):/i,'pT 主要反映肿瘤局部侵犯的深度和范围。核对肠壁层次、是否向周围组织或器官扩展，以及最终报告给出的 pT。'],['病理 N 分类',/\bpn[0-9a-z]*\b|淋巴结|阳性数|n分期|分期/i,/^(?:Pathologic(?:al)? N|pN|Pathologic stage|TNM classification|Regional lymph nodes):/i,'pN 记录区域淋巴结相关分类。复核时分别查看阳性数、检查总数、肿瘤沉积以及最终 pN。初步报告和补充报告应按报告版本分别核对。']]}};
+
+const qaButtons = [...document.querySelectorAll('[data-q]')];
+const originalQuestions = qaButtons.map(b=>[b.dataset.q,b.textContent]);
+const originalPlaceholder = qaInput.placeholder;
+let pendingQa = null;
+function updateTemplateQa(){
+  const lib = templateLibraries[profile];
+  pendingQa=null;
+  qaAsk.disabled=false;
+  qaInput.value='';
+  qaInput.placeholder=lib ? '例如：'+lib.examples[0] : originalPlaceholder;
+  document.getElementById('qaEngine').textContent=lib ? lib.name+'知识库' : '浏览器 Qwen 0.5B';
+  qaButtons.forEach((button,i)=>{
+    const [question,label]=lib?[lib.examples[i],lib.examples[i]]:originalQuestions[i];
+    button.dataset.q=question;
+    button.textContent=label;
+  });
+}
+function answerTemplateQuestion(lib, question){
+  const aboutCurrent=/(这份|这例|本例|当前|原文|为什么写|写了|怎么写)/.test(question);
+  if(aboutCurrent&&dirty){
+    const reports=parseInput(input.value);
+    if(!reports.length||new Set(reports.map(r=>r.sub_id)).size!==reports.length){
+      qaStatus.textContent='请先输入报告并检查报告编号。';return;
+    }
+    document.getElementById('offline').click();
+  }
+  clearQa();
+  const cards=lib.cards.filter(([,keyword])=>keyword.test(question));
+  const reports=aboutCurrent?(current?.reports||[]):[];
+  const answers=[];
+  for(const report of reports){
+    let side='', lesion='';
+    for(const match of report.text.matchAll(/[^\r\n]+/g)){
+      const line=match[0].trim();
+      if(/^Laterality:/i.test(line)){side=line;lesion='';}
+      if(/^Lesion\s+\d+/i.test(line))lesion=line;
+      if(/^Specimen summary:/i.test(line))lesion='';
+      if(!cards.some(([, ,label])=>label.test(line)))continue;
+      const caption=['报告 '+report.sub_id,side,lesion].filter(Boolean).join(' · ');
+      answers.push(caption+'：'+line);
+      const box=el('div','qa-source');
+      const jump=el('button','','定位报告 '+report.sub_id);
+      jump.type='button';jump.onclick=()=>showSource(report.sub_id,match.index,match[0].length);
+      box.append(el('strong','',caption),el('p','',line),jump);qaSources.append(box);
+    }
+  }
+  if(aboutCurrent&&!answers.length&&cards.length)answers.push('当前报告未找到与问题匹配的明确字段。可参考下方知识卡。');
+  cards.forEach(([title,,,text],i)=>{
+    answers.push('[知识卡 '+(i+1)+'] '+title+'：'+text);
+    const box=el('div','qa-source');
+    const link=el('a','',lib.title);link.href=lib.url;link.target='_blank';link.rel='noopener noreferrer';
+    box.append(el('strong','','知识卡 · '+title),el('p','',text),link);qaSources.append(box);
+  });
+  qaAnswer.replaceChildren(el('div','qa-answer',answers.join('\n\n')||'暂未命中当前疾病的知识卡。可以试试下方示例问题。'));
+}
+
 function clearQa(){
   qaAnswer.replaceChildren();qaSources.replaceChildren();
-  qaStatus.textContent=browserQwen?'首次提问需加载模型，可先查看内置报告或离线预检。':'可询问当前病例，也可询问基础概念。';
+  qaStatus.textContent=templateLibraries[profile]?'使用当前疾病的知识卡和报告原文，无需加载模型。':browserQwen?'首次提问需加载模型，可先查看内置报告或离线预检。':'可询问当前病例，也可询问基础概念。';
 }
 async function checkHealth(){
   if(browserQwen){
@@ -629,6 +687,7 @@ async function checkHealth(){
 qaAsk.onclick=async()=>{
   const question=qaInput.value.trim();
   if(!question){qaStatus.textContent='请输入问题。';qaInput.focus();return}
+  if(templateLibraries[profile]){answerTemplateQuestion(templateLibraries[profile],question);return;}
   if(!browserQwen&&location.protocol==='file:'){
     qaStatus.textContent='请先双击「启动助手.cmd」，从本机网页使用问答。';return
   }
@@ -644,6 +703,7 @@ qaAsk.onclick=async()=>{
     current=rulePreview(reports);dirty=false;revision++;render();
   }
   const requested=revision;
+  const ticket=Symbol();pendingQa=ticket;
   qaAsk.disabled=true;
   clearQa();qaStatus.textContent=browserQwen?'正在准备浏览器模型…':'正在检索依据并询问本机 Qwen…';
   try{
@@ -671,7 +731,7 @@ qaAsk.onclick=async()=>{
   }catch(error){
     if(requested===revision)qaStatus.textContent='问答失败：'+error.message;
   }finally{
-    qaAsk.disabled=false;
+    if(pendingQa===ticket){pendingQa=null;qaAsk.disabled=false;}
   }
 };
 qaInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();qaAsk.click()}});
